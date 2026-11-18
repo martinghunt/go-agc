@@ -71,11 +71,11 @@ func TestPrefetchDescriptors_GivenRepeatedReferencesAndPackedSequences_ThenSelec
 			},
 		},
 	}
-	descriptors := []segmentDescriptor{
-		{groupID: 16, inGroupID: 3},
-		{groupID: 16, inGroupID: 3},
-		{groupID: 16, inGroupID: 0},
-		{groupID: 0, inGroupID: 2},
+	descriptors := []SegmentDescriptor{
+		{Group: 16, InGroup: 3},
+		{Group: 16, InGroup: 3},
+		{Group: 16, InGroup: 0},
+		{Group: 0, InGroup: 2},
 	}
 	if err := a.prefetchDescriptorsLocked(descriptors); err != nil {
 		t.Fatal(err)

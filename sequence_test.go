@@ -247,7 +247,7 @@ func TestSegmentDecoder_GivenMalformedOrMismatchedParts_WhenDecoding_ThenRejects
 		builder := newSegmentArchiveBuilder(t, 2, 3)
 		builder.addPlain("x0d", []byte{0, segmentSeparator})
 		decoder := segmentDecoder{archive: builder.archive()}
-		_, err := decoder.decode(segmentDescriptor{groupID: 0, rawLength: 2})
+		_, err := decoder.decode(SegmentDescriptor{Group: 0, Length: 2})
 		if !errors.Is(err, ErrCorruptArchive) {
 			t.Fatalf("decode() error = %v", err)
 		}

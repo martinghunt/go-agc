@@ -132,7 +132,7 @@ func (a *Archive) decodeContigLocked(sampleID, withinBatch, contigID int) (Conti
 		if err != nil {
 			return Contig{}, fmt.Errorf("decode %s segment %d: %w", a.contigBatch[withinBatch][contigID], i, err)
 		}
-		if descriptor.reversed {
+		if descriptor.Reversed {
 			reverseComplement(segment)
 		}
 		if i == 0 {
@@ -183,14 +183,14 @@ func (a *Archive) prefetchSample(sample Sample) error {
 		return err
 	}
 	withinBatch := sampleID - batchID*int(a.batchSize)
-	var descriptors []segmentDescriptor
+	var descriptors []SegmentDescriptor
 	for _, contig := range a.contigDetails[withinBatch] {
 		descriptors = append(descriptors, contig...)
 	}
 	return a.prefetchDescriptorsWithLocked(prefetcher, descriptors)
 }
 
-func (a *Archive) prefetchDescriptorsLocked(descriptors []segmentDescriptor) error {
+func (a *Archive) prefetchDescriptorsLocked(descriptors []SegmentDescriptor) error {
 	prefetcher, ok := a.r.(rangePrefetcher)
 	if !ok {
 		return nil
@@ -198,7 +198,7 @@ func (a *Archive) prefetchDescriptorsLocked(descriptors []segmentDescriptor) err
 	return a.prefetchDescriptorsWithLocked(prefetcher, descriptors)
 }
 
-func (a *Archive) prefetchDescriptorsWithLocked(prefetcher rangePrefetcher, descriptors []segmentDescriptor) error {
+func (a *Archive) prefetchDescriptorsWithLocked(prefetcher rangePrefetcher, descriptors []SegmentDescriptor) error {
 	ranges := make(map[readRange]struct{}, len(descriptors)*2)
 	addPart := func(stream string, partID int) error {
 		part, err := a.index.part(stream, partID)
@@ -219,19 +219,19 @@ func (a *Archive) prefetchDescriptorsWithLocked(prefetcher rangePrefetcher, desc
 		return nil
 	}
 	for _, descriptor := range descriptors {
-		if descriptor.groupID < rawSegmentGroups {
-			partID := int(descriptor.inGroupID / a.batchSize)
-			if err := addPart(segmentStreamName(descriptor.groupID, 'd'), partID); err != nil {
+		if descriptor.Group < rawSegmentGroups {
+			partID := int(descriptor.InGroup / a.batchSize)
+			if err := addPart(segmentStreamName(descriptor.Group, 'd'), partID); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := addPart(segmentStreamName(descriptor.groupID, 'r'), 0); err != nil {
+		if err := addPart(segmentStreamName(descriptor.Group, 'r'), 0); err != nil {
 			return err
 		}
-		if descriptor.inGroupID != 0 {
-			partID := int((descriptor.inGroupID - 1) / a.batchSize)
-			if err := addPart(segmentStreamName(descriptor.groupID, 'd'), partID); err != nil {
+		if descriptor.InGroup != 0 {
+			partID := int((descriptor.InGroup - 1) / a.batchSize)
+			if err := addPart(segmentStreamName(descriptor.Group, 'd'), partID); err != nil {
 				return err
 			}
 		}
@@ -296,19 +296,19 @@ type segmentDecoder struct {
 	archive *Archive
 }
 
-func (d *segmentDecoder) decode(descriptor segmentDescriptor) ([]byte, error) {
+func (d *segmentDecoder) decode(descriptor SegmentDescriptor) ([]byte, error) {
 	var sequence []byte
 	var err error
-	if descriptor.groupID < rawSegmentGroups {
-		sequence, err = d.decodeRaw(descriptor.groupID, descriptor.inGroupID)
+	if descriptor.Group < rawSegmentGroups {
+		sequence, err = d.decodeRaw(descriptor.Group, descriptor.InGroup)
 	} else {
-		sequence, err = d.decodeDelta(descriptor.groupID, descriptor.inGroupID, descriptor.rawLength)
+		sequence, err = d.decodeDelta(descriptor.Group, descriptor.InGroup, descriptor.Length)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if len(sequence) != int(descriptor.rawLength) {
-		return nil, fmt.Errorf("%w: segment length %d, want %d", ErrCorruptArchive, len(sequence), descriptor.rawLength)
+	if len(sequence) != int(descriptor.Length) {
+		return nil, fmt.Errorf("%w: segment length %d, want %d", ErrCorruptArchive, len(sequence), descriptor.Length)
 	}
 	return sequence, nil
 }

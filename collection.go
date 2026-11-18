@@ -26,11 +26,18 @@ const (
 	maxContigsPerSample = 1 << 24
 )
 
-type segmentDescriptor struct {
-	groupID   uint32
-	inGroupID uint32
-	reversed  bool
-	rawLength uint32
+// SegmentDescriptor identifies a stored segment within a contig.
+type SegmentDescriptor struct {
+	// Group identifies the segment group in the archive.
+	Group uint32
+	// InGroup identifies the member within Group. Member zero is the reference
+	// in reference-based groups; raw groups contain only raw members.
+	InGroup uint32
+	// Length is the stored segment length in bases, including the K-base overlap
+	// with the preceding contig segment when it is not the first segment.
+	Length uint32
+	// Reversed indicates that the stored segment is reverse-complemented in the contig.
+	Reversed bool
 }
 
 // Samples returns samples in archive order. The reference sample is first.
@@ -301,21 +308,21 @@ func (a *Archive) loadContigDetails(batchID int) error {
 	if err != nil || int(sampleCount) != len(a.contigBatch) {
 		return fmt.Errorf("%w: collection-details sample count %d, want %d", ErrCorruptArchive, sampleCount, len(a.contigBatch))
 	}
-	details := make([][][]segmentDescriptor, len(a.contigBatch))
+	details := make([][][]SegmentDescriptor, len(a.contigBatch))
 	var segmentCount64 uint64
 	for i := range details {
 		contigCount, err := shape.collectionUint()
 		if err != nil || int(contigCount) != len(a.contigBatch[i]) {
 			return fmt.Errorf("%w: collection-details contig count mismatch", ErrCorruptArchive)
 		}
-		details[i] = make([][]segmentDescriptor, int(contigCount))
+		details[i] = make([][]SegmentDescriptor, int(contigCount))
 		for j := range details[i] {
 			count, err := shape.collectionUint()
 			segmentCount64 += uint64(count)
 			if err != nil || count == 0 || segmentCount64 > maxSegmentsPerBatch {
 				return fmt.Errorf("%w: invalid segment count in details batch", ErrCorruptArchive)
 			}
-			details[i][j] = make([]segmentDescriptor, int(count))
+			details[i][j] = make([]SegmentDescriptor, int(count))
 		}
 	}
 	if !shape.empty() {
@@ -365,9 +372,9 @@ func (a *Archive) loadContigDetails(batchID int) error {
 				if inGroupID > uint64(^uint32(0)) || rawLength > uint64(^uint32(0)) || values[4][item] > 1 {
 					return fmt.Errorf("%w: invalid segment descriptor", ErrCorruptArchive)
 				}
-				details[i][j][k] = segmentDescriptor{
-					groupID: groupID, inGroupID: uint32(inGroupID),
-					reversed: values[4][item] != 0, rawLength: uint32(rawLength),
+				details[i][j][k] = SegmentDescriptor{
+					Group: groupID, InGroup: uint32(inGroupID),
+					Reversed: values[4][item] != 0, Length: uint32(rawLength),
 				}
 				if int64(inGroupID) > previous && inGroupID > 0 {
 					previousIDs[groupID] = int64(inGroupID)

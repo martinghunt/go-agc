@@ -83,7 +83,7 @@ type Archive struct {
 	contigBatchID       int
 	contigBatch         [][]string
 	detailsBatchID      int
-	contigDetails       [][][]segmentDescriptor
+	contigDetails       [][][]SegmentDescriptor
 	namedContigSampleID int
 	namedContigIDs      map[string]int
 	referenceCache      *boundedCache[uint32, []byte]
