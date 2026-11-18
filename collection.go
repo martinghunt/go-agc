@@ -199,6 +199,10 @@ func (a *Archive) loadParams() error {
 }
 
 func (a *Archive) loadContigBatch(batchID int) error {
+	return a.loadContigBatchWithDecoders(batchID, nil)
+}
+
+func (a *Archive) loadContigBatchWithDecoders(batchID int, decoders *walkDecoders) error {
 	part, err := a.index.part("collection-contigs", batchID)
 	if err != nil {
 		return err
@@ -207,7 +211,7 @@ func (a *Archive) loadContigBatch(batchID int) error {
 	if err != nil {
 		return fmt.Errorf("collection-contigs part %d: %w", batchID, err)
 	}
-	raw, err := decodeZstdBlock(packed, rawSize, maxContigBatchSize)
+	raw, err := decoders.decode(packed, rawSize, maxContigBatchSize)
 	if err != nil {
 		return fmt.Errorf("collection-contigs part %d: %w", batchID, err)
 	}
@@ -256,11 +260,15 @@ func (a *Archive) loadContigBatch(batchID int) error {
 }
 
 func (a *Archive) loadContigDetails(batchID int) error {
+	return a.loadContigDetailsWithDecoders(batchID, nil)
+}
+
+func (a *Archive) loadContigDetailsWithDecoders(batchID int, decoders *walkDecoders) error {
 	if a.detailsBatchID == batchID {
 		return nil
 	}
 	if a.contigBatchID != batchID {
-		if err := a.loadContigBatch(batchID); err != nil {
+		if err := a.loadContigBatchWithDecoders(batchID, decoders); err != nil {
 			return err
 		}
 	}
@@ -297,7 +305,7 @@ func (a *Archive) loadContigDetails(batchID int) error {
 		if size.raw == 0 {
 			return fmt.Errorf("%w: empty collection-details block %d", ErrCorruptArchive, i)
 		}
-		blocks[i], err = decodeZstdBlock(packed, uint64(size.raw), maxDetailsBatchSize)
+		blocks[i], err = decoders.decode(packed, uint64(size.raw), maxDetailsBatchSize)
 		if err != nil {
 			return fmt.Errorf("collection-details block %d: %w", i, err)
 		}
@@ -440,6 +448,10 @@ func decodeZstdBlock(packed []byte, rawSize, maxSize uint64) ([]byte, error) {
 		return nil, fmt.Errorf("agc: initialize zstd decoder: %w", err)
 	}
 	defer decoder.Close()
+	return decodeZstdBlockWithDecoder(decoder, packed, rawSize)
+}
+
+func decodeZstdBlockWithDecoder(decoder *zstd.Decoder, packed []byte, rawSize uint64) ([]byte, error) {
 	raw, err := decoder.DecodeAll(packed, make([]byte, 0, int(rawSize)))
 	if err != nil {
 		return nil, fmt.Errorf("%w: decompress zstd block: %v", ErrCorruptArchive, err)

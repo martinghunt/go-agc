@@ -163,3 +163,29 @@ func TestWalkCollection_GivenConcurrentWalks_WhenMutatingDescriptors_ThenIndepen
 		}
 	}
 }
+
+func TestWalkCollection_GivenConcurrentCloseDuringCallback_WhenCallbackFinishes_ThenStopsBeforeNext(t *testing.T) {
+	data := toyArchive(t)
+	a, err := agc.OpenReaderAt(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	calls := 0
+	go func() {
+		done <- a.WalkCollection(func(agc.CollectionContig) error { calls++; close(entered); <-release; return nil })
+	}()
+	<-entered
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; !errors.Is(err, agc.ErrClosed) {
+		t.Fatalf("walk returned %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("callbacks %d", calls)
+	}
+}

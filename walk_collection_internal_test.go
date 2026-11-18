@@ -98,3 +98,44 @@ func TestLoadContigDetails_GivenMalformedDescriptorBlocks_WhenDecoded_ThenReport
 		})
 	}
 }
+
+func TestWalkCollection_GivenMalformedLaterDetailsFrame_WhenWalking_ThenReportsCorruption(t *testing.T) {
+	encoded, err := os.ReadFile("testdata/toy_ex.agc.b64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(encoded)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := OpenReaderAt(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	part := a.index.streams["collection-details"].parts[0]
+	offset := int(part.offset)
+	metadataLen := int(data[offset])
+	start := offset + 1 + metadataLen
+	c := byteCursor{data: data[start : start+int(part.size)]}
+	var packed [5]uint32
+	for i := range packed {
+		if _, err := c.collectionUint(); err != nil {
+			t.Fatal(err)
+		}
+		packed[i], err = c.collectionUint()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range packed[:4] {
+		c.pos += int(n)
+	}
+	if packed[4] == 0 {
+		t.Fatal("fixture has empty final block")
+	}
+	data[start+c.pos] ^= 0xff
+	if err := a.WalkCollection(func(CollectionContig) error { t.Fatal("unexpected callback"); return nil }); !errors.Is(err, ErrCorruptArchive) {
+		t.Fatalf("malformed final frame: %v", err)
+	}
+}
