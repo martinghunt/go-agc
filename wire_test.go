@@ -125,3 +125,30 @@ func (shortReaderAt) ReadAt(p []byte, _ int64) (int, error) {
 type errorCloser struct{ err error }
 
 func (c errorCloser) Close() error { return c.err }
+
+func TestReadPart_GivenValidPart_WhenRead_ThenUsesAtMostTwoReadsWithoutReadingPastPart(t *testing.T) {
+	wire := appendTestArchiveUint(nil, 513)
+	wire = append(wire, 7, 8)
+	r := &countedPartReader{r: bytes.NewReader(wire)}
+	got, meta, err := readPart(r, uint64(len(wire)), archivePart{size: 2}, 2)
+	if err != nil || meta != 513 || !reflect.DeepEqual(got, []byte{7, 8}) || r.calls != 2 {
+		t.Fatalf("readPart = %v, %d, %v, calls %d", got, meta, err, r.calls)
+	}
+	plain := &countedPartReader{r: bytes.NewReader([]byte{0, 7, 8, 99})}
+	got, meta, err = readPart(plain, 4, archivePart{size: 2}, 2)
+	if err != nil || meta != 0 || !reflect.DeepEqual(got, []byte{7, 8}) || plain.calls != 1 || plain.maxEnd != 3 {
+		t.Fatalf("plain readPart = %v, %d, %v, calls %d, end %d", got, meta, err, plain.calls, plain.maxEnd)
+	}
+}
+
+type countedPartReader struct {
+	r      *bytes.Reader
+	calls  int
+	maxEnd int64
+}
+
+func (r *countedPartReader) ReadAt(p []byte, off int64) (int, error) {
+	r.calls++
+	r.maxEnd = max(r.maxEnd, off+int64(len(p)))
+	return r.r.ReadAt(p, off)
+}

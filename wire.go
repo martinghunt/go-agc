@@ -106,27 +106,31 @@ func readPart(r io.ReaderAt, dataEnd uint64, part archivePart, maxSize uint64) (
 	if part.size == 0 {
 		return nil, 0, nil
 	}
-	var prefix [1]byte
-	if err := readAtFull(r, prefix[:], int64(part.offset)); err != nil {
-		return nil, 0, fmt.Errorf("%w: read part metadata: %v", ErrCorruptArchive, err)
-	}
-	n := int(prefix[0])
-	if n > 8 || part.offset+uint64(1+n) > dataEnd || part.size > dataEnd-part.offset-uint64(1+n) || part.size > maxSize || part.size > uint64(math.MaxInt) {
+	if part.offset >= dataEnd || part.size > maxSize || part.size > uint64(math.MaxInt-9) {
 		return nil, 0, fmt.Errorf("%w: invalid part metadata or size", ErrCorruptArchive)
 	}
-	metadataBytes := make([]byte, n)
-	if err := readAtFull(r, metadataBytes, int64(part.offset+1)); err != nil {
-		return nil, 0, fmt.Errorf("%w: read part metadata: %v", ErrCorruptArchive, err)
+	if part.size+1 > dataEnd-part.offset {
+		return nil, 0, fmt.Errorf("%w: invalid part metadata or size", ErrCorruptArchive)
+	}
+	buf := make([]byte, int(part.size)+9)
+	first := int(part.size) + 1
+	if err := readAtFull(r, buf[:first], int64(part.offset)); err != nil {
+		return nil, 0, fmt.Errorf("%w: read part: %v", ErrCorruptArchive, err)
+	}
+	n := int(buf[0])
+	if n > 8 || uint64(n) > dataEnd-part.offset-uint64(first) {
+		return nil, 0, fmt.Errorf("%w: invalid part metadata or size", ErrCorruptArchive)
+	}
+	if n > 0 {
+		if err := readAtFull(r, buf[first:first+n], int64(part.offset)+int64(first)); err != nil {
+			return nil, 0, fmt.Errorf("%w: read part: %v", ErrCorruptArchive, err)
+		}
 	}
 	var metadata uint64
-	for _, b := range metadataBytes {
+	for _, b := range buf[1 : 1+n] {
 		metadata = metadata<<8 | uint64(b)
 	}
-	data := make([]byte, int(part.size))
-	if err := readAtFull(r, data, int64(part.offset+1+uint64(n))); err != nil {
-		return nil, 0, fmt.Errorf("%w: read part data: %v", ErrCorruptArchive, err)
-	}
-	return data, metadata, nil
+	return buf[1+n : 1+n+int(part.size) : 1+n+int(part.size)], metadata, nil
 }
 
 func readAtFull(r io.ReaderAt, p []byte, off int64) error {
