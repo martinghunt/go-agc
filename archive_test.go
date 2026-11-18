@@ -895,6 +895,7 @@ func FuzzArchiveReader(f *testing.F) {
 			return
 		}
 		defer a.Close()
+		_, _ = a.Params()
 		samples, err := a.Samples()
 		if err != nil {
 			return

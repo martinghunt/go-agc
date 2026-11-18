@@ -33,6 +33,19 @@ type Version struct {
 	Minor uint32
 }
 
+// Params contains the compression parameters stored in an AGC v3 archive.
+type Params struct {
+	// K is the splitter k-mer length and the overlap between adjacent contig segments.
+	K uint32
+	// MinMatchLen is the minimum match length used to decode LZ-diff match lengths.
+	MinMatchLen uint32
+	// PackCardinality is the number of samples per collection batch and the
+	// number of members per delta pack.
+	PackCardinality uint32
+	// SegmentSize is the target segment length used during compression.
+	SegmentSize uint32
+}
+
 // Sample identifies a sample independently from any of its contigs.
 type Sample struct {
 	Name string
@@ -147,6 +160,20 @@ func (a *Archive) Close() error {
 
 // Version returns the validated AGC file-format version.
 func (a *Archive) Version() Version { return a.version }
+
+// Params returns the archive's compression parameters, loading them on first use.
+// It returns ErrClosed if the archive is closed and ErrCorruptArchive for invalid data.
+func (a *Archive) Params() (Params, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return Params{}, ErrClosed
+	}
+	if err := a.loadParams(); err != nil {
+		return Params{}, err
+	}
+	return Params{K: a.kmerLength, MinMatchLen: a.minMatchLen, PackCardinality: a.batchSize, SegmentSize: a.segmentSize}, nil
+}
 
 func (a *Archive) readVersion() (Version, error) {
 	part, err := a.index.part("file_type_info", 0)

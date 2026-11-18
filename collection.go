@@ -180,13 +180,13 @@ func (a *Archive) loadParams() error {
 	if batchSize == 0 || uint64(batchSize) > maxInt {
 		return fmt.Errorf("%w: invalid sample batch cardinality %d", ErrCorruptArchive, batchSize)
 	}
-	a.batchSize = batchSize
-	a.kmerLength = binary.LittleEndian.Uint32(data[0:4])
-	a.minMatchLen = binary.LittleEndian.Uint32(data[4:8])
-	a.segmentSize = binary.LittleEndian.Uint32(data[12:16])
-	if a.minMatchLen == 0 || uint64(a.segmentSize)+uint64(a.kmerLength) > uint64(^uint32(0)) {
+	kmerLength := binary.LittleEndian.Uint32(data[0:4])
+	minMatchLen := binary.LittleEndian.Uint32(data[4:8])
+	segmentSize := binary.LittleEndian.Uint32(data[12:16])
+	if minMatchLen == 0 || uint64(segmentSize)+uint64(kmerLength) > uint64(^uint32(0)) {
 		return fmt.Errorf("%w: invalid compression parameters", ErrCorruptArchive)
 	}
+	a.batchSize, a.kmerLength, a.minMatchLen, a.segmentSize = batchSize, kmerLength, minMatchLen, segmentSize
 	a.paramsLoaded = true
 	return nil
 }
