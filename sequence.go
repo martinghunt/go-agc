@@ -7,13 +7,16 @@ package agc
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
 )
 
 const (
-	rawSegmentGroups     = 16
+	// RawGroups is the number of leading segment groups without references.
+	RawGroups            = 16
+	rawSegmentGroups     = RawGroups
 	maxSequenceBlockSize = 1 << 30
 	segmentSeparator     = 0xff
 	// maxSegmentCacheBytes bounds each of the archive's reference and delta
@@ -22,6 +25,26 @@ const (
 	// reference groups) without retaining the whole archive in memory.
 	maxSegmentCacheBytes = 256 << 20
 )
+
+// ErrNoReference indicates that a raw segment group has no reference.
+var ErrNoReference = errors.New("agc: raw segment group has no reference")
+
+// Reference returns a reference-based group's member zero in stored orientation.
+// Bytes are nucleotide codes in the order ACGTNRYSWKMBDHVU (A=0, C=1,
+// G=2, T=3, N=4). The caller owns the returned slice. Raw groups return
+// ErrNoReference; a missing or malformed reference returns ErrCorruptArchive.
+// Reference reads the stream on each call and is safe for concurrent use.
+func (a *Archive) Reference(group uint32) ([]byte, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return nil, ErrClosed
+	}
+	if group < RawGroups {
+		return nil, ErrNoReference
+	}
+	return a.readReference(group)
+}
 
 // boundedCache holds decoded segment data behind a byte budget, evicting the
 // oldest entries first once the budget is exceeded. size is the caller's
@@ -364,11 +387,20 @@ func (d *segmentDecoder) reference(groupID uint32) ([]byte, error) {
 	if reference, ok := d.archive.referenceCache.get(groupID); ok {
 		return reference, nil
 	}
-	part, err := d.archive.index.part(segmentStreamName(groupID, 'r'), 0)
+	reference, err := d.archive.readReference(groupID)
 	if err != nil {
 		return nil, err
 	}
-	packed, rawSize, err := readPart(d.archive.r, d.archive.index.dataEnd, part, maxSequenceBlockSize)
+	d.archive.referenceCache.put(groupID, reference, len(reference))
+	return reference, nil
+}
+
+func (a *Archive) readReference(groupID uint32) ([]byte, error) {
+	part, err := a.index.part(segmentStreamName(groupID, 'r'), 0)
+	if err != nil {
+		return nil, err
+	}
+	packed, rawSize, err := readPart(a.r, a.index.dataEnd, part, maxSequenceBlockSize)
 	if err != nil {
 		return nil, err
 	}
@@ -399,7 +431,6 @@ func (d *segmentDecoder) reference(groupID uint32) ([]byte, error) {
 			return nil, fmt.Errorf("%w: reference length %d, want %d", ErrCorruptArchive, len(reference), rawSize)
 		}
 	}
-	d.archive.referenceCache.put(groupID, reference, len(reference))
 	return reference, nil
 }
 
