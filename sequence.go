@@ -48,6 +48,52 @@ func (a *Archive) Reference(group uint32) ([]byte, error) {
 	return a.readReference(group)
 }
 
+// Pack returns one group's pack in slot order. For raw groups its members are
+// nucleotide codes; for reference-based groups they are encoded LZ-diffs in
+// stored orientation. A negative pack index is invalid. Missing or malformed
+// parts, including a nonempty unterminated trailing member or more than 2^24
+// members, return an error wrapping ErrCorruptArchive. Member counts may not
+// exceed the archive's pack cardinality.
+//
+// The caller owns the returned slices, which remain valid after Close. Members
+// share a backing buffer: retaining any member can retain the entire pack.
+// Appending to one member cannot overwrite another. Pack is safe for concurrent
+// use and reads the pack on each call.
+func (a *Archive) Pack(group uint32, pack int) ([][]byte, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return nil, ErrClosed
+	}
+	if pack < 0 {
+		return nil, fmt.Errorf("agc: negative pack index %d", pack)
+	}
+	if err := a.loadParams(); err != nil {
+		return nil, err
+	}
+	decoder := segmentDecoder{archive: a}
+	raw, err := decoder.readPackedStream(segmentStreamName(group, 'd'), pack)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) != 0 && raw[len(raw)-1] != segmentSeparator {
+		return nil, fmt.Errorf("%w: unterminated group %d pack %d", ErrCorruptArchive, group, pack)
+	}
+	count := bytes.Count(raw, []byte{segmentSeparator})
+	if uint64(count) > uint64(a.batchSize) || count > maxSegmentsPerBatch {
+		return nil, fmt.Errorf("%w: too many members in group %d pack %d", ErrCorruptArchive, group, pack)
+	}
+	members := make([][]byte, 0, count)
+	start := 0
+	for i, value := range raw {
+		if value == segmentSeparator {
+			members = append(members, raw[start:i:i])
+			start = i + 1
+		}
+	}
+	return members, nil
+}
+
 // boundedCache holds decoded segment data behind a byte budget, evicting the
 // oldest entries first once the budget is exceeded. size is the caller's
 // accounting cost for value (e.g. the underlying backing array's length),
