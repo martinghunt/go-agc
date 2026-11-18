@@ -18,7 +18,9 @@ const (
 	RawGroups            = 16
 	rawSegmentGroups     = RawGroups
 	maxSequenceBlockSize = 1 << 30
-	segmentSeparator     = 0xff
+	// Avoid retaining decoder scratch after unusually large reference frames.
+	referenceDecoderRetentionLimit = 1 << 20
+	segmentSeparator               = 0xff
 	// maxSegmentCacheBytes bounds each of the archive's reference and delta
 	// pack caches, so repeated Contig calls reuse already-decompressed
 	// segment data (the common case: many contigs share a small set of
@@ -395,7 +397,12 @@ func (d *segmentDecoder) reference(groupID uint32) ([]byte, error) {
 	return reference, nil
 }
 
-func (a *Archive) readReference(groupID uint32) ([]byte, error) {
+func (a *Archive) readReference(groupID uint32) (_ []byte, retErr error) {
+	defer func() {
+		if retErr != nil {
+			a.closeReferenceDecoder()
+		}
+	}()
 	part, err := a.index.part(segmentStreamName(groupID, 'r'), 0)
 	if err != nil {
 		return nil, err
@@ -412,7 +419,7 @@ func (a *Archive) readReference(groupID uint32) ([]byte, error) {
 			return nil, fmt.Errorf("%w: invalid packed reference", ErrCorruptArchive)
 		}
 		marker := packed[len(packed)-1]
-		decoded, err := decodeZstdAtMost(packed[:len(packed)-1], rawSize+1, maxSequenceBlockSize)
+		decoded, err := a.decodeReferenceZstd(packed[:len(packed)-1], rawSize+1)
 		if err != nil {
 			return nil, err
 		}
@@ -432,6 +439,37 @@ func (a *Archive) readReference(groupID uint32) ([]byte, error) {
 		}
 	}
 	return reference, nil
+}
+
+// decodeReferenceZstd runs under Archive.mu. Large frames use a temporary
+// decoder, so their scratch buffers are not retained by the archive.
+func (a *Archive) decodeReferenceZstd(packed []byte, capacity uint64) ([]byte, error) {
+	if capacity == 0 || capacity > maxSequenceBlockSize || capacity > uint64(math.MaxInt) {
+		return nil, fmt.Errorf("%w: invalid zstd output bound %d", ErrCorruptArchive, capacity)
+	}
+	if capacity-1 > referenceDecoderRetentionLimit || len(packed) > referenceDecoderRetentionLimit {
+		a.closeReferenceDecoder()
+		return decodeZstdAtMost(packed, capacity, maxSequenceBlockSize)
+	}
+	if a.referenceDecoder == nil {
+		var err error
+		a.referenceDecoder, err = newBoundedZstdDecoder(maxSequenceBlockSize)
+		if err != nil {
+			return nil, err
+		}
+	}
+	decoded, err := a.referenceDecoder.DecodeAll(packed, make([]byte, 0, int(capacity)))
+	if err != nil {
+		return nil, fmt.Errorf("%w: decompress zstd block: %v", ErrCorruptArchive, err)
+	}
+	return decoded, nil
+}
+
+func (a *Archive) closeReferenceDecoder() {
+	if a.referenceDecoder != nil {
+		a.referenceDecoder.Close()
+		a.referenceDecoder = nil
+	}
 }
 
 func (d *segmentDecoder) readPackedStream(name string, partID int) ([]byte, error) {

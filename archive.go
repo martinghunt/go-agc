@@ -10,6 +10,8 @@ import (
 	"os"
 	"strconv"
 	"sync"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 const maxFileTypeInfoSize = 16 << 20
@@ -88,6 +90,7 @@ type Archive struct {
 	namedContigIDs      map[string]int
 	referenceCache      *boundedCache[uint32, []byte]
 	packCache           *boundedCache[segmentPackKey, [][]byte]
+	referenceDecoder    *zstd.Decoder
 }
 
 // Open opens a local AGC v3 archive. Close releases the underlying file.
@@ -152,6 +155,7 @@ func (a *Archive) Close() error {
 	}
 	a.closed = true
 	a.r = nil
+	a.closeReferenceDecoder()
 	if a.closer != nil {
 		return a.closer.Close()
 	}
