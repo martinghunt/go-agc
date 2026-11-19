@@ -555,10 +555,9 @@ func sequenceAt(parts [][]byte, index int) ([]byte, error) {
 }
 
 func segmentStreamName(groupID uint32, suffix byte) string {
-	const digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_#"
 	name := []byte{'x'}
 	for {
-		name = append(name, digits[groupID&0x3f])
+		name = append(name, segmentStreamDigits[groupID&0x3f])
 		groupID /= 64
 		if groupID == 0 {
 			break

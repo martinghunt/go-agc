@@ -73,6 +73,8 @@ type Archive struct {
 	size                int64
 	index               archiveIndex
 	version             Version
+	groups              []uint32
+	groupsLoaded        bool
 	closer              io.Closer
 	closed              bool
 	samples             []Sample
