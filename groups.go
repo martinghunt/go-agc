@@ -1,6 +1,7 @@
 package agc
 
 import (
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -19,6 +20,44 @@ func (a *Archive) NumPacks(group uint32) (int, error) {
 		return 0, ErrClosed
 	}
 	return len(a.index.streams[segmentStreamName(group, 'd')].parts), nil
+}
+
+// PackLocation calculates the pack and slot for a group member using the
+// archive's pack cardinality. Raw group member IDs start at pack zero, slot
+// zero. In a reference-based group, member zero is the reference, so inPack
+// is false; member one starts at pack zero, slot zero.
+//
+// This is arithmetic only: a successful result does not establish that the
+// group, pack or member exists. It returns ErrClosed after Close and wraps
+// ErrCorruptArchive for invalid parameters. A location too large for the host's
+// int type returns an error. PackLocation is safe for concurrent use.
+func (a *Archive) PackLocation(group, member uint32) (pack, slot int, inPack bool, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return 0, 0, false, ErrClosed
+	}
+	if err := a.loadParams(); err != nil {
+		return 0, 0, false, err
+	}
+	return packLocation(group, member, a.batchSize, uint64(^uint(0)>>1))
+}
+
+func packLocation(group, member, cardinality uint32, maxInt uint64) (int, int, bool, error) {
+	if cardinality == 0 {
+		return 0, 0, false, fmt.Errorf("%w: zero pack cardinality", ErrCorruptArchive)
+	}
+	if group >= RawGroups {
+		if member == 0 {
+			return 0, 0, false, nil
+		}
+		member--
+	}
+	pack, slot := uint64(member/cardinality), uint64(member%cardinality)
+	if pack > maxInt || slot > maxInt {
+		return 0, 0, false, fmt.Errorf("agc: pack location exceeds host int")
+	}
+	return int(pack), int(slot), true, nil
 }
 
 // Groups returns the sorted, distinct IDs of groups with canonical reference
