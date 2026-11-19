@@ -8,6 +8,19 @@ import (
 
 const segmentStreamDigits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_#"
 
+// NumPacks returns the number of parts in the group's delta stream. It returns
+// zero for an absent or empty delta stream, so zero does not establish whether
+// the group exists. It reads no pack data, is safe for concurrent use, and
+// returns ErrClosed after Close.
+func (a *Archive) NumPacks(group uint32) (int, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return 0, ErrClosed
+	}
+	return len(a.index.streams[segmentStreamName(group, 'd')].parts), nil
+}
+
 // Groups returns the sorted, distinct IDs of groups with canonical reference
 // or delta stream names, including streams with no parts. It reads no sequence
 // data. Stream names that match the canonical format are treated as group
