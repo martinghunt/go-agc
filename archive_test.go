@@ -899,6 +899,7 @@ func FuzzArchiveReader(f *testing.F) {
 		_, _ = a.Groups()
 		_, _ = a.NumPacks(0)
 		_, _, _, _ = a.PackLocation(0, 0)
+		_, _ = a.ContigByID(0, 0)
 		_ = a.WalkCollection(func(agc.CollectionContig) error { return nil })
 		samples, err := a.Samples()
 		if err != nil {

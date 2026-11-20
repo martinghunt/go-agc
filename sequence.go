@@ -175,6 +175,47 @@ func (a *Archive) Contig(sample Sample, name string) (Contig, error) {
 	return a.decodeContigLocked(sampleID, withinBatch, contigID)
 }
 
+// ContigByID retrieves a contig by its zero-based sample and within-sample
+// contig positions from WalkCollection. It distinguishes contigs even when
+// their headers share a short name. It returns ErrSampleNotFound or
+// ErrContigNotFound for invalid IDs, ErrClosed after close, and wraps malformed
+// archive data with ErrCorruptArchive. It is safe for concurrent use.
+func (a *Archive) ContigByID(sampleID, contigID int) (Contig, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return Contig{}, ErrClosed
+	}
+	if a.samples == nil {
+		if err := a.loadSamples(); err != nil {
+			return Contig{}, err
+		}
+	}
+	if sampleID < 0 || sampleID >= len(a.samples) {
+		return Contig{}, fmt.Errorf("%w: sample ID %d", ErrSampleNotFound, sampleID)
+	}
+	if err := a.loadParams(); err != nil {
+		return Contig{}, err
+	}
+	batchID := sampleID / int(a.batchSize)
+	if a.contigBatchID != batchID {
+		if err := a.loadContigBatch(batchID); err != nil {
+			return Contig{}, err
+		}
+	}
+	withinBatch := sampleID - batchID*int(a.batchSize)
+	if contigID < 0 || contigID >= len(a.contigBatch[withinBatch]) {
+		return Contig{}, fmt.Errorf("%w: contig ID %d in sample %d", ErrContigNotFound, contigID, sampleID)
+	}
+	if err := a.loadContigDetails(batchID); err != nil {
+		return Contig{}, err
+	}
+	if err := a.prefetchDescriptorsLocked(a.contigDetails[withinBatch][contigID]); err != nil {
+		return Contig{}, err
+	}
+	return a.decodeContigLocked(sampleID, withinBatch, contigID)
+}
+
 func (a *Archive) namedContigID(sampleID int, names []string, name string) int {
 	if a.namedContigSampleID != sampleID {
 		ids := make(map[string]int, len(names))
