@@ -351,3 +351,40 @@ func appendTestArchiveUint(dst []byte, value uint64) []byte {
 	}
 	return dst
 }
+
+func TestContigWindowByID_GivenDamagedContig_WhenReadingWindow_ThenSkipsUnneededSequence(t *testing.T) {
+	a := &Archive{
+		samples:        []Sample{{Name: "sample"}},
+		paramsLoaded:   true,
+		batchSize:      1,
+		kmerLength:     2,
+		contigBatch:    [][]string{{"contig"}},
+		contigDetails:  [][][]SegmentDescriptor{{{{Group: 16, Length: 4}, {Group: 17, Length: 4}}}},
+		referenceCache: newBoundedCache[uint32, []byte](64),
+	}
+	first := []byte{0, 1, 2, 3}
+	a.referenceCache.put(16, first, len(first))
+
+	got, err := a.ContigWindowByID(0, 0, 2, 4)
+	if err != nil || !bytes.Equal(got, []byte{2, 3}) {
+		t.Fatalf("overlap window = %v, error = %v; want [2 3]", got, err)
+	}
+	if _, err := a.ContigWindowByID(0, 0, 3, 5); !errors.Is(err, ErrCorruptArchive) {
+		t.Errorf("window intersecting missing segment error = %v, want ErrCorruptArchive", err)
+	}
+	// Deliberately give the two stored copies different overlap bases.
+	a.referenceCache.put(17, []byte{0, 0, 1, 1}, 4)
+	got, err = a.ContigWindowByID(0, 0, 2, 6)
+	if err != nil || !bytes.Equal(got, []byte{2, 3, 1, 1}) {
+		t.Errorf("window across overlap = %v, error = %v; want [2 3 1 1]", got, err)
+	}
+
+	first[3] = 16
+	if _, err := a.ContigWindowByID(0, 0, 2, 4); !errors.Is(err, ErrCorruptArchive) {
+		t.Errorf("window containing invalid base error = %v, want ErrCorruptArchive", err)
+	}
+	a.contigDetails[0][0][1].Length = 1
+	if _, err := a.ContigWindowByID(0, 0, 0, 1); !errors.Is(err, ErrCorruptArchive) {
+		t.Errorf("short overlap descriptor error = %v, want ErrCorruptArchive", err)
+	}
+}

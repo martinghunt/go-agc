@@ -183,37 +183,45 @@ func (a *Archive) Contig(sample Sample, name string) (Contig, error) {
 func (a *Archive) ContigByID(sampleID, contigID int) (Contig, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closed {
-		return Contig{}, ErrClosed
-	}
-	if a.samples == nil {
-		if err := a.loadSamples(); err != nil {
-			return Contig{}, err
-		}
-	}
-	if sampleID < 0 || sampleID >= len(a.samples) {
-		return Contig{}, fmt.Errorf("%w: sample ID %d", ErrSampleNotFound, sampleID)
-	}
-	if err := a.loadParams(); err != nil {
-		return Contig{}, err
-	}
-	batchID := sampleID / int(a.batchSize)
-	if a.contigBatchID != batchID {
-		if err := a.loadContigBatch(batchID); err != nil {
-			return Contig{}, err
-		}
-	}
-	withinBatch := sampleID - batchID*int(a.batchSize)
-	if contigID < 0 || contigID >= len(a.contigBatch[withinBatch]) {
-		return Contig{}, fmt.Errorf("%w: contig ID %d in sample %d", ErrContigNotFound, contigID, sampleID)
-	}
-	if err := a.loadContigDetails(batchID); err != nil {
+	withinBatch, err := a.loadContigByIDLocked(sampleID, contigID)
+	if err != nil {
 		return Contig{}, err
 	}
 	if err := a.prefetchDescriptorsLocked(a.contigDetails[withinBatch][contigID]); err != nil {
 		return Contig{}, err
 	}
 	return a.decodeContigLocked(sampleID, withinBatch, contigID)
+}
+
+func (a *Archive) loadContigByIDLocked(sampleID, contigID int) (int, error) {
+	if a.closed {
+		return 0, ErrClosed
+	}
+	if a.samples == nil {
+		if err := a.loadSamples(); err != nil {
+			return 0, err
+		}
+	}
+	if sampleID < 0 || sampleID >= len(a.samples) {
+		return 0, fmt.Errorf("%w: sample ID %d", ErrSampleNotFound, sampleID)
+	}
+	if err := a.loadParams(); err != nil {
+		return 0, err
+	}
+	batchID := sampleID / int(a.batchSize)
+	if a.contigBatchID != batchID {
+		if err := a.loadContigBatch(batchID); err != nil {
+			return 0, err
+		}
+	}
+	withinBatch := sampleID - batchID*int(a.batchSize)
+	if contigID < 0 || contigID >= len(a.contigBatch[withinBatch]) {
+		return 0, fmt.Errorf("%w: contig ID %d in sample %d", ErrContigNotFound, contigID, sampleID)
+	}
+	if err := a.loadContigDetails(batchID); err != nil {
+		return 0, err
+	}
+	return withinBatch, nil
 }
 
 func (a *Archive) namedContigID(sampleID int, names []string, name string) int {
@@ -779,14 +787,15 @@ func reverseComplement(sequence []byte) {
 	}
 }
 
+const nucleotideAlphabet = "ACGTNRYSWKMBDHVU"
+
 func nucleotideText(numeric []byte) ([]byte, error) {
-	const alphabet = "ACGTNRYSWKMBDHVU"
 	text := make([]byte, len(numeric))
 	for i, value := range numeric {
-		if int(value) >= len(alphabet) {
+		if int(value) >= len(nucleotideAlphabet) {
 			return nil, fmt.Errorf("%w: invalid nucleotide code %d", ErrCorruptArchive, value)
 		}
-		text[i] = alphabet[value]
+		text[i] = nucleotideAlphabet[value]
 	}
 	return text, nil
 }

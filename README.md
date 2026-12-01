@@ -39,6 +39,12 @@ err = archive.IterateSample(reference, func(contig agc.Contig) error {
 })
 ```
 
+Use `WalkCollection` to obtain zero-based sample and contig IDs.
+`ContigByID` retrieves a full contig by those IDs, and
+`ContigWindowByID` retrieves a half-open interval in AGC nucleotide codes
+by decoding the segments that intersect it. Both methods use the same
+contig coordinates and keep the earlier segment's bases at a join.
+
 Archives exposed by an HTTP server with byte-range support can be opened
 directly:
 
