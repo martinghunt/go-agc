@@ -150,3 +150,51 @@ func FuzzPack(f *testing.F) {
 		_, _ = packTestArchive(b).Pack(0, 0)
 	})
 }
+
+func TestReadPack_GivenCompressedPacksOfDifferentSizes_WhenReused_ThenReturnsEachPack(t *testing.T) {
+	b := newSegmentArchiveBuilder(t, 3, 3)
+	first := []byte{0, 1, 2, 3, 255, 3, 255}
+	second := []byte{3, 255}
+	b.addCompressed("xGd", append(bytes.Clone(first), 0), uint64(len(first)))
+	b.addCompressed("xGd", append(bytes.Clone(second), 0), uint64(len(second)))
+	b.addPart("xGd", []byte{1, 2, 0}, 2)
+	a := packTestArchive(b)
+	var storage PackBuffer
+	got, err := a.ReadPack(16, 0, &storage)
+	if err != nil || !reflect.DeepEqual(got, [][]byte{{0, 1, 2, 3}, {3}}) {
+		t.Fatalf("ReadPack(16, 0) = %v, %v", got, err)
+	}
+	backing := &got[0][0]
+	got, err = a.ReadPack(16, 1, &storage)
+	if err != nil || !reflect.DeepEqual(got, [][]byte{{3}}) || &got[0][0] != backing {
+		t.Fatalf("ReadPack(16, 1) = %v, %v, want one member in the same buffer", got, err)
+	}
+	if _, err := a.ReadPack(16, 2, &storage); !errors.Is(err, ErrCorruptArchive) || a.packDecoder != nil {
+		t.Fatalf("ReadPack(16, 2) error = %v, want ErrCorruptArchive and discarded decoder", err)
+	}
+	got, err = a.ReadPack(16, 0, &storage)
+	if err != nil || !reflect.DeepEqual(got, [][]byte{{0, 1, 2, 3}, {3}}) {
+		t.Fatalf("ReadPack after an error = %v, %v", got, err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if a.packDecoder != nil || !reflect.DeepEqual(got, [][]byte{{0, 1, 2, 3}, {3}}) {
+		t.Fatalf("ReadPack result after Close = %v, decoder retained = %v", got, a.packDecoder != nil)
+	}
+}
+
+func BenchmarkReadPackReused(b *testing.B) {
+	fixture := newSegmentArchiveBuilder(b, 3, 3)
+	raw := append(bytes.Repeat([]byte{0, 1, 2, 3}, 2000), 255)
+	fixture.addCompressed("xGd", append(bytes.Clone(raw), 0), uint64(len(raw)))
+	a := packTestArchive(fixture)
+	var storage PackBuffer
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := a.ReadPack(16, 0, &storage); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

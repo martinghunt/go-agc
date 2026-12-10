@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -60,6 +61,23 @@ func (a *Archive) Reference(group uint32) ([]byte, error) {
 // Appending to one member cannot overwrite another. Pack is safe for concurrent
 // use and reads the pack on each call.
 func (a *Archive) Pack(group uint32, pack int) ([][]byte, error) {
+	var storage PackBuffer
+	return a.ReadPack(group, pack, &storage)
+}
+
+// PackBuffer reuses storage across reads. Its zero value is ready to use.
+// A buffer and its views must be used by one caller at a time.
+type PackBuffer struct {
+	data    []byte
+	members [][]byte
+}
+
+// ReadPack reads the same data as Pack using caller-provided storage. Its
+// results remain valid until the next ReadPack call with the same buffer.
+func (a *Archive) ReadPack(group uint32, pack int, storage *PackBuffer) ([][]byte, error) {
+	if storage == nil {
+		return nil, fmt.Errorf("agc: nil pack buffer")
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closed {
@@ -72,7 +90,7 @@ func (a *Archive) Pack(group uint32, pack int) ([][]byte, error) {
 		return nil, err
 	}
 	decoder := segmentDecoder{archive: a}
-	raw, err := decoder.readPackedStream(segmentStreamName(group, 'd'), pack)
+	raw, err := decoder.readPackedStream(segmentStreamName(group, 'd'), pack, storage.data[:0])
 	if err != nil {
 		return nil, err
 	}
@@ -83,13 +101,19 @@ func (a *Archive) Pack(group uint32, pack int) ([][]byte, error) {
 	if uint64(count) > uint64(a.batchSize) || count > maxSegmentsPerBatch {
 		return nil, fmt.Errorf("%w: too many members in group %d pack %d", ErrCorruptArchive, group, pack)
 	}
-	members := make([][]byte, 0, count)
+	clear(storage.members)
+	members := slices.Grow(storage.members[:0], count)
 	start := 0
 	for i, value := range raw {
 		if value == segmentSeparator {
 			members = append(members, raw[start:i:i])
 			start = i + 1
 		}
+	}
+	storage.data, storage.members = raw, members
+	// A single unusually large pack should not pin decoder or caller scratch.
+	if cap(raw) > 4<<20 || cap(members) > 1<<16 {
+		*storage = PackBuffer{}
 	}
 	return members, nil
 }
@@ -471,7 +495,7 @@ func (d *segmentDecoder) loadPack(groupID uint32, partID int) ([][]byte, error) 
 	if parts, ok := d.archive.packCache.get(key); ok {
 		return parts, nil
 	}
-	raw, err := d.readPackedStream(segmentStreamName(groupID, 'd'), partID)
+	raw, err := d.readPackedStream(segmentStreamName(groupID, 'd'), partID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -567,7 +591,7 @@ func (a *Archive) closeReferenceDecoder() {
 	}
 }
 
-func (d *segmentDecoder) readPackedStream(name string, partID int) ([]byte, error) {
+func (d *segmentDecoder) readPackedStream(name string, partID int, dst []byte) ([]byte, error) {
 	part, err := d.archive.index.part(name, partID)
 	if err != nil {
 		return nil, err
@@ -582,7 +606,34 @@ func (d *segmentDecoder) readPackedStream(name string, partID int) ([]byte, erro
 	if len(packed) < 2 || packed[len(packed)-1] != 0 {
 		return nil, fmt.Errorf("%w: invalid compressed segment marker", ErrCorruptArchive)
 	}
-	return decodeZstdBlock(packed[:len(packed)-1], rawSize, maxSequenceBlockSize)
+	return d.archive.decodePackZstd(packed[:len(packed)-1], rawSize, dst)
+}
+
+func (a *Archive) decodePackZstd(packed []byte, size uint64, dst []byte) ([]byte, error) {
+	const maxReusablePack = 1 << 20
+	if size > maxReusablePack || len(packed) > maxReusablePack {
+		a.closePackDecoder()
+		return decodeZstdBlock(packed, size, maxSequenceBlockSize)
+	}
+	if a.packDecoder == nil {
+		var err error
+		a.packDecoder, err = newBoundedZstdDecoder(maxSequenceBlockSize)
+		if err != nil {
+			return nil, err
+		}
+	}
+	data, err := decodeZstdBlockInto(a.packDecoder, packed, size, dst)
+	if err != nil {
+		a.closePackDecoder()
+	}
+	return data, err
+}
+
+func (a *Archive) closePackDecoder() {
+	if a.packDecoder != nil {
+		a.packDecoder.Close()
+		a.packDecoder = nil
+	}
 }
 
 // splitSegmentPack splits a segment pack into its separator-terminated

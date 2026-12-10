@@ -452,12 +452,22 @@ func decodeZstdBlock(packed []byte, rawSize, maxSize uint64) ([]byte, error) {
 }
 
 func decodeZstdBlockWithDecoder(decoder *zstd.Decoder, packed []byte, rawSize uint64) ([]byte, error) {
-	raw, err := decoder.DecodeAll(packed, make([]byte, 0, int(rawSize)))
+	return decodeZstdBlockInto(decoder, packed, rawSize, nil)
+}
+
+func decodeZstdBlockInto(decoder *zstd.Decoder, packed []byte, rawSize uint64, dst []byte) ([]byte, error) {
+	if cap(dst) < int(rawSize) {
+		dst = make([]byte, 0, int(rawSize))
+	}
+	raw, err := decoder.DecodeAll(packed, dst[:0:int(rawSize)])
 	if err != nil {
 		return nil, fmt.Errorf("%w: decompress zstd block: %v", ErrCorruptArchive, err)
 	}
 	if uint64(len(raw)) != rawSize {
 		return nil, fmt.Errorf("%w: decoded size %d, want %d", ErrCorruptArchive, len(raw), rawSize)
+	}
+	if len(raw) > 0 && &raw[0] == &dst[:1][0] {
+		return dst[:len(raw)], nil
 	}
 	return raw, nil
 }

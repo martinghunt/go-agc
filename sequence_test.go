@@ -289,14 +289,14 @@ func FuzzTuplesToBytes(f *testing.F) {
 }
 
 type segmentArchiveBuilder struct {
-	t         *testing.T
+	t         testing.TB
 	data      []byte
 	streams   map[string]archiveStream
 	batchSize uint32
 	minMatch  uint32
 }
 
-func newSegmentArchiveBuilder(t *testing.T, batchSize, minMatch uint32) *segmentArchiveBuilder {
+func newSegmentArchiveBuilder(t testing.TB, batchSize, minMatch uint32) *segmentArchiveBuilder {
 	t.Helper()
 	return &segmentArchiveBuilder{t: t, streams: make(map[string]archiveStream), batchSize: batchSize, minMatch: minMatch}
 }

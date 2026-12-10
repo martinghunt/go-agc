@@ -34,6 +34,12 @@ func TestContigWindowByID_GivenSegmentedContigs_WhenReadingWindows_ThenMatchesFu
 			if !bytes.Equal(got, want[start:end]) {
 				return fmt.Errorf("%s[%d:%d] = %v, want %v", c.Name, start, end, got, want[start:end])
 			}
+			storage := make([]byte, 1, 3+end-start)
+			storage[0] = 4
+			got, err = a.AppendContigWindowFromSegments(storage, c.Segments, start, end)
+			if err != nil || &got[0] != &storage[0] || got[0] != 4 || !bytes.Equal(got[1:], want[start:end]) {
+				return fmt.Errorf("window from segments for %s[%d:%d] = %v, %v, want %v", c.Name, start, end, got, err, want[start:end])
+			}
 			return nil
 		}
 		var offset uint64

@@ -1,6 +1,10 @@
 package agc
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+	"slices"
+)
 
 // ContigWindowByID returns the zero-based, half-open interval [start, end)
 // of the contig identified by the sample and contig IDs from WalkCollection.
@@ -20,11 +24,32 @@ func (a *Archive) ContigWindowByID(sampleID, contigID int, start, end uint64) ([
 	if err != nil {
 		return nil, err
 	}
-	if start > end || end-start > maxSequenceBlockSize {
+	return a.appendContigWindowLocked(nil, a.contigDetails[withinBatch][contigID], a.contigBatch[withinBatch][contigID], start, end)
+}
+
+// AppendContigWindowFromSegments appends the zero-based, half-open interval [start, end)
+// from ordered segment descriptors previously obtained from this archive with
+// WalkCollection. It uses those descriptors without reading collection batches.
+// Window coordinates and overlaps follow ContigWindowByID. The supplied
+// destination can be reused after the caller has consumed the returned bases.
+// It is safe for concurrent calls with immutable descriptor slices.
+func (a *Archive) AppendContigWindowFromSegments(dst []byte, descriptors []SegmentDescriptor, start, end uint64) ([]byte, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return nil, ErrClosed
+	}
+	if err := a.loadParams(); err != nil {
+		return nil, err
+	}
+	return a.appendContigWindowLocked(dst, descriptors, "", start, end)
+}
+
+func (a *Archive) appendContigWindowLocked(dst []byte, descriptors []SegmentDescriptor, name string, start, end uint64) ([]byte, error) {
+	if start > end || end-start > maxSequenceBlockSize || end-start > uint64(math.MaxInt-len(dst)) {
 		return nil, fmt.Errorf("agc: invalid contig window [%d,%d)", start, end)
 	}
 
-	descriptors := a.contigDetails[withinBatch][contigID]
 	overlap := uint64(a.kmerLength)
 	first, last := -1, -1
 	var offset, firstOffset uint64
@@ -36,8 +61,9 @@ func (a *Archive) ContigWindowByID(sampleID, contigID int, start, end uint64) ([
 			}
 			length -= overlap
 		}
-		// The descriptor count and each descriptor length are bounded by
-		// the collection decoder, so their sum fits in uint64.
+		if length > math.MaxUint64-offset {
+			return nil, fmt.Errorf("%w: contig length overflow", ErrCorruptArchive)
+		}
 		next := offset + length
 		if start < end && length != 0 && next > start && offset < end {
 			if first < 0 {
@@ -51,7 +77,7 @@ func (a *Archive) ContigWindowByID(sampleID, contigID int, start, end uint64) ([
 		return nil, fmt.Errorf("agc: contig window [%d,%d) exceeds contig length %d", start, end, offset)
 	}
 	if start == end {
-		return nil, nil
+		return dst, nil
 	}
 
 	if prefetcher, ok := a.r.(rangePrefetcher); ok {
@@ -65,8 +91,14 @@ func (a *Archive) ContigWindowByID(sampleID, contigID int, start, end uint64) ([
 			return nil, err
 		}
 	}
-	result := make([]byte, end-start)
+	length := int(end - start)
+	result := slices.Grow(dst, length)[:len(dst)+length]
+	appended := result[len(dst):]
 	decoder := segmentDecoder{archive: a}
+	const cacheBytes = 32 << 20
+	if a.windowSegmentCache == nil {
+		a.windowSegmentCache = newBoundedCache[[2]uint32, []byte](cacheBytes)
+	}
 	offset = firstOffset
 	for i := first; i <= last; i++ {
 		descriptor := descriptors[i]
@@ -77,12 +109,25 @@ func (a *Archive) ContigWindowByID(sampleID, contigID int, start, end uint64) ([
 		next := offset + uint64(descriptor.Length) - skip
 		from, to := max(start, offset), min(end, next)
 		if from < to {
-			segment, err := decoder.decode(descriptor)
+			key := [2]uint32{descriptor.Group, descriptor.InGroup}
+			segment, ok := a.windowSegmentCache.get(key)
+			var err error
+			if !ok {
+				segment, err = decoder.decodeWindowSegment(descriptor)
+				if cost := cap(segment) + 64; err == nil && descriptor.Group >= rawSegmentGroups && descriptor.InGroup != 0 && cost <= cacheBytes {
+					a.windowSegmentCache.put(key, segment, cost)
+				}
+			} else if len(segment) != int(descriptor.Length) {
+				err = fmt.Errorf("%w: segment length %d, want %d", ErrCorruptArchive, len(segment), descriptor.Length)
+			}
 			if err != nil {
-				return nil, fmt.Errorf("decode %s segment %d: %w", a.contigBatch[withinBatch][contigID], i, err)
+				if name != "" {
+					return nil, fmt.Errorf("decode %s segment %d: %w", name, i, err)
+				}
+				return nil, fmt.Errorf("decode segment %d: %w", i, err)
 			}
 			lo, hi := skip+from-offset, skip+to-offset
-			dst := result[from-start : to-start]
+			dst := appended[from-start : to-start]
 			if descriptor.Reversed {
 				length := uint64(len(segment))
 				copy(dst, segment[length-hi:length-lo])
@@ -93,10 +138,39 @@ func (a *Archive) ContigWindowByID(sampleID, contigID int, start, end uint64) ([
 		}
 		offset = next
 	}
-	for _, code := range result {
+	for _, code := range appended {
 		if int(code) >= len(nucleotideAlphabet) {
 			return nil, fmt.Errorf("%w: invalid nucleotide code %d", ErrCorruptArchive, code)
 		}
 	}
 	return result, nil
+}
+
+// A window copies the requested interval before another segment is read,
+// so raw and reference members can borrow directly from their caches here.
+func (d *segmentDecoder) decodeWindowSegment(descriptor SegmentDescriptor) ([]byte, error) {
+	group, member := descriptor.Group, descriptor.InGroup
+	var sequence []byte
+	var err error
+	switch {
+	case group < rawSegmentGroups:
+		cardinality := d.archive.batchSize
+		pack, err := d.loadPack(group, int(member/cardinality))
+		if err != nil {
+			return nil, err
+		}
+		slot := int(member % cardinality)
+		if slot >= len(pack) {
+			return nil, fmt.Errorf("%w: sequence %d missing from segment pack", ErrCorruptArchive, slot)
+		}
+		sequence = pack[slot]
+	case member == 0:
+		sequence, err = d.reference(group)
+	default:
+		return d.decode(descriptor)
+	}
+	if err == nil && len(sequence) != int(descriptor.Length) {
+		err = fmt.Errorf("%w: segment length %d, want %d", ErrCorruptArchive, len(sequence), descriptor.Length)
+	}
+	return sequence, err
 }

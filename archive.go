@@ -92,7 +92,9 @@ type Archive struct {
 	namedContigIDs      map[string]int
 	referenceCache      *boundedCache[uint32, []byte]
 	packCache           *boundedCache[segmentPackKey, [][]byte]
+	windowSegmentCache  *boundedCache[[2]uint32, []byte]
 	referenceDecoder    *zstd.Decoder
+	packDecoder         *zstd.Decoder
 }
 
 // Open opens a local AGC v3 archive. Close releases the underlying file.
@@ -158,6 +160,8 @@ func (a *Archive) Close() error {
 	a.closed = true
 	a.r = nil
 	a.closeReferenceDecoder()
+	a.closePackDecoder()
+	a.windowSegmentCache = nil
 	if a.closer != nil {
 		return a.closer.Close()
 	}
