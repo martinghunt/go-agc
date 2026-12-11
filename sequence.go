@@ -103,12 +103,12 @@ func (a *Archive) ReadPack(group uint32, pack int, storage *PackBuffer) ([][]byt
 	}
 	clear(storage.members)
 	members := slices.Grow(storage.members[:0], count)
-	start := 0
-	for i, value := range raw {
-		if value == segmentSeparator {
-			members = append(members, raw[start:i:i])
-			start = i + 1
-		}
+	// The final separator check guarantees IndexByte finds a separator
+	// for every remaining member, including empty ones.
+	for start := 0; start < len(raw); {
+		end := start + bytes.IndexByte(raw[start:], segmentSeparator)
+		members = append(members, raw[start:end:end])
+		start = end + 1
 	}
 	storage.data, storage.members = raw, members
 	// A single unusually large pack should not pin decoder or caller scratch.
