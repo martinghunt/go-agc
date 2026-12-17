@@ -143,7 +143,7 @@ func openReaderAt(r io.ReaderAt, size int64, closer io.Closer) (*Archive, error)
 	if version.Major != 3 {
 		return nil, fmt.Errorf("%w: got %d.%d, require major 3", ErrUnsupportedVersion, version.Major, version.Minor)
 	}
-	if _, ok := index.streams["collection-samples"]; !ok {
+	if _, ok := index.named["collection-samples"]; !ok {
 		return nil, fmt.Errorf("%w: missing collection-samples stream", ErrCorruptArchive)
 	}
 	a.version = version

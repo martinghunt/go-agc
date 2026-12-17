@@ -5,10 +5,13 @@ package agc
 // THIRD_PARTY_NOTICES.md and third_party/agc.LICENSE.
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"math"
+	"slices"
 )
 
 const (
@@ -22,12 +25,25 @@ type archivePart struct {
 	size   uint64
 }
 
-type archiveStream struct {
-	parts []archivePart
+// partRange is a stream's parts: parts[start : start+n] of the index.
+type partRange struct {
+	start, n uint32
 }
 
+// groupStream is a segment group's reference ('r') or delta ('d') stream.
+type groupStream struct {
+	group uint32
+	kind  byte
+	parts partRange
+}
+
+// archiveIndex locates every stream's parts. An archive has one or two
+// streams per segment group, so those are kept in a table sorted by group
+// rather than by name, a few bytes each; other streams are looked up by name.
 type archiveIndex struct {
-	streams map[string]archiveStream
+	named   map[string]partRange
+	groups  []groupStream
+	parts   []archivePart
 	dataEnd uint64
 }
 
@@ -50,56 +66,176 @@ func readArchiveIndex(r io.ReaderAt, size int64) (archiveIndex, error) {
 	}
 	c := byteCursor{data: footer}
 	streamCount, err := c.archiveUint()
-	if err != nil || streamCount > maxIndexStreams {
+	if err != nil || streamCount > maxIndexStreams || streamCount > uint64(c.remaining()/4) {
 		return archiveIndex{}, fmt.Errorf("%w: invalid stream count", ErrCorruptArchive)
 	}
-	index := archiveIndex{streams: make(map[string]archiveStream, streamCount), dataEnd: footerStart}
-	var totalParts uint64
+	// Nearly every stream is a segment group's, so sizing for streamCount
+	// of them (each with a part or two) avoids regrowing; names are only
+	// copied out for the few named streams.
+	index := archiveIndex{
+		named:   make(map[string]partRange),
+		dataEnd: footerStart,
+		groups:  make([]groupStream, 0, streamCount),
+		parts:   make([]archivePart, 0, min(maxIndexParts, streamCount+streamCount/2)),
+	}
 	for i := uint64(0); i < streamCount; i++ {
-		name, err := c.cstring()
-		if err != nil || name == "" {
+		nameBytes, err := c.cstringBytes()
+		if err != nil || len(nameBytes) == 0 {
 			return archiveIndex{}, fmt.Errorf("%w: invalid stream %d name", ErrCorruptArchive, i)
 		}
-		if _, exists := index.streams[name]; exists {
-			return archiveIndex{}, fmt.Errorf("%w: duplicate stream %q", ErrCorruptArchive, name)
-		}
 		partCount, err := c.archiveUint()
-		totalParts += partCount
-		if err != nil || partCount > uint64(c.remaining()/2) || totalParts > maxIndexParts {
-			return archiveIndex{}, fmt.Errorf("%w: invalid part count for stream %q", ErrCorruptArchive, name)
+		if err != nil || partCount > uint64(c.remaining()/2) || partCount > maxIndexParts-uint64(len(index.parts)) {
+			return archiveIndex{}, fmt.Errorf("%w: invalid part count for stream %q", ErrCorruptArchive, nameBytes)
 		}
 		if _, err := c.archiveUint(); err != nil { // aggregate raw size, unused by the reader
-			return archiveIndex{}, fmt.Errorf("%w: invalid raw size for stream %q", ErrCorruptArchive, name)
+			return archiveIndex{}, fmt.Errorf("%w: invalid raw size for stream %q", ErrCorruptArchive, nameBytes)
 		}
-		stream := archiveStream{parts: make([]archivePart, 0, int(partCount))}
+		r := partRange{start: uint32(len(index.parts)), n: uint32(partCount)}
 		for j := uint64(0); j < partCount; j++ {
 			offset, err := c.archiveUint()
 			if err != nil {
-				return archiveIndex{}, fmt.Errorf("%w: invalid offset for %q part %d", ErrCorruptArchive, name, j)
+				return archiveIndex{}, fmt.Errorf("%w: invalid offset for %q part %d", ErrCorruptArchive, nameBytes, j)
 			}
 			partSize, err := c.archiveUint()
 			if err != nil || offset > footerStart || partSize > footerStart-offset || (partSize != 0 && partSize+1 > footerStart-offset) {
-				return archiveIndex{}, fmt.Errorf("%w: invalid bounds for %q part %d", ErrCorruptArchive, name, j)
+				return archiveIndex{}, fmt.Errorf("%w: invalid bounds for %q part %d", ErrCorruptArchive, nameBytes, j)
 			}
-			stream.parts = append(stream.parts, archivePart{offset: offset, size: partSize})
+			index.parts = append(index.parts, archivePart{offset: offset, size: partSize})
 		}
-		index.streams[name] = stream
+		if err := index.addStream(nameBytes, r); err != nil {
+			return archiveIndex{}, err
+		}
 	}
 	if !c.empty() {
 		return archiveIndex{}, fmt.Errorf("%w: trailing footer data", ErrCorruptArchive)
 	}
+	if err := index.finish(); err != nil {
+		return archiveIndex{}, err
+	}
 	return index, nil
 }
 
+func (i *archiveIndex) addStream(nameBytes []byte, parts partRange) error {
+	if group, kind, ok := canonicalGroupStreamBytes(nameBytes); ok {
+		i.groups = append(i.groups, groupStream{group: group, kind: kind, parts: parts})
+		return nil
+	}
+	name := string(nameBytes)
+	if _, exists := i.named[name]; exists {
+		return fmt.Errorf("%w: duplicate stream %q", ErrCorruptArchive, name)
+	}
+	i.named[name] = parts
+	return nil
+}
+
+func (i *archiveIndex) finish() error {
+	// AGC writes group streams in this order, so they rarely need sorting.
+	if !slices.IsSortedFunc(i.groups, compareGroupStreams) {
+		slices.SortFunc(i.groups, compareGroupStreams)
+	}
+	for j := 1; j < len(i.groups); j++ {
+		if a, b := i.groups[j-1], i.groups[j]; a.group == b.group && a.kind == b.kind {
+			return fmt.Errorf("%w: duplicate stream %q", ErrCorruptArchive, segmentStreamName(a.group, a.kind))
+		}
+	}
+	// Drop spare capacity, if much is left.
+	if cap(i.groups) > len(i.groups)+len(i.groups)/8 {
+		i.groups = slices.Clone(i.groups)
+	}
+	if cap(i.parts) > len(i.parts)+len(i.parts)/8 {
+		i.parts = slices.Clone(i.parts)
+	}
+	return nil
+}
+
+// canonicalGroupStream parses a segment group's stream name, accepting only
+// the spelling segmentStreamName produces.
+func canonicalGroupStream(name string) (uint32, byte, bool) {
+	return canonicalGroupStreamBytes([]byte(name))
+}
+
+// streamDigitValue maps a stream-name digit to its value, or 0xff.
+var streamDigitValue = func() (t [256]byte) {
+	for i := range t {
+		t[i] = 0xff
+	}
+	for i := range len(segmentStreamDigits) {
+		t[segmentStreamDigits[i]] = byte(i)
+	}
+	return t
+}()
+
+// canonicalGroupStreamBytes is canonicalGroupStream without allocating:
+// 'x', then the group's base-64 digits, least significant first, with no
+// leading (final) zero digit, then the kind ('r' or 'd').
+func canonicalGroupStreamBytes(name []byte) (uint32, byte, bool) {
+	n := len(name)
+	if n < 3 || n > 8 || name[0] != 'x' || (name[n-1] != 'r' && name[n-1] != 'd') {
+		return 0, 0, false
+	}
+	digits := name[1 : n-1]
+	if len(digits) > 1 && digits[len(digits)-1] == segmentStreamDigits[0] {
+		return 0, 0, false // a leading zero digit
+	}
+	var id uint64
+	for i := len(digits) - 1; i >= 0; i-- {
+		d := streamDigitValue[digits[i]]
+		if d == 0xff {
+			return 0, 0, false
+		}
+		id = id*64 + uint64(d)
+	}
+	if id > math.MaxUint32 {
+		return 0, 0, false
+	}
+	return uint32(id), name[n-1], true
+}
+
+// compareGroupStreams orders group streams by group, then the reference
+// stream ('r') before the delta stream ('d'), the order AGC writes them in.
+func compareGroupStreams(a, b groupStream) int {
+	return cmp.Or(cmp.Compare(a.group, b.group), cmp.Compare(b.kind, a.kind))
+}
+
+// stream returns a group stream's parts.
+func (i archiveIndex) stream(group uint32, kind byte) (partRange, bool) {
+	j, ok := slices.BinarySearchFunc(i.groups, groupStream{group: group, kind: kind}, compareGroupStreams)
+	if !ok {
+		return partRange{}, false
+	}
+	return i.groups[j].parts, true
+}
+
+// groupParts returns the number of parts in a group stream, 0 if absent.
+func (i archiveIndex) groupParts(group uint32, kind byte) int {
+	r, _ := i.stream(group, kind)
+	return int(r.n)
+}
+
+// groupPart returns part partNumber of a group stream.
+func (i archiveIndex) groupPart(group uint32, kind byte, partNumber int) (archivePart, error) {
+	r, ok := i.stream(group, kind)
+	if !ok {
+		return archivePart{}, fmt.Errorf("%w: missing %s stream", ErrCorruptArchive, segmentStreamName(group, kind))
+	}
+	if partNumber < 0 || partNumber >= int(r.n) {
+		return archivePart{}, fmt.Errorf("%w: missing %s part %d", ErrCorruptArchive, segmentStreamName(group, kind), partNumber)
+	}
+	return i.parts[int(r.start)+partNumber], nil
+}
+
 func (i archiveIndex) part(streamName string, partNumber int) (archivePart, error) {
-	stream, ok := i.streams[streamName]
+	if group, kind, ok := canonicalGroupStream(streamName); ok {
+		return i.groupPart(group, kind, partNumber)
+	}
+	r, ok := i.named[streamName]
 	if !ok {
 		return archivePart{}, fmt.Errorf("%w: missing %s stream", ErrCorruptArchive, streamName)
 	}
-	if partNumber < 0 || partNumber >= len(stream.parts) {
+	if partNumber < 0 || partNumber >= int(r.n) {
 		return archivePart{}, fmt.Errorf("%w: missing %s part %d", ErrCorruptArchive, streamName, partNumber)
 	}
-	return stream.parts[partNumber], nil
+	return i.parts[int(r.start)+partNumber], nil
 }
 
 func readPart(r io.ReaderAt, dataEnd uint64, part archivePart, maxSize uint64) ([]byte, uint64, error) {
@@ -173,16 +309,19 @@ func (c *byteCursor) archiveUint() (uint64, error) {
 }
 
 func (c *byteCursor) cstring() (string, error) {
+	value, err := c.cstringBytes()
+	return string(value), err
+}
+
+func (c *byteCursor) cstringBytes() ([]byte, error) {
 	start := c.pos
-	for c.pos < len(c.data) && c.data[c.pos] != 0 {
-		c.pos++
+	end := bytes.IndexByte(c.data[start:], 0)
+	if end < 0 {
+		c.pos = len(c.data)
+		return nil, fmt.Errorf("%w: unterminated string", ErrCorruptArchive)
 	}
-	if c.pos == len(c.data) {
-		return "", fmt.Errorf("%w: unterminated string", ErrCorruptArchive)
-	}
-	value := string(c.data[start:c.pos])
-	c.pos++
-	return value, nil
+	c.pos = start + end + 1
+	return c.data[start : start+end], nil
 }
 
 func (c *byteCursor) collectionUint() (uint32, error) {

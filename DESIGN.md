@@ -39,7 +39,7 @@ The callback iterators avoid forcing all decoded sequence data into memory and a
 
 ## Internal shape
 
-The footer is parsed into a small immutable stream/part index. Parts are fetched with `io.ReaderAt`, validating the metadata prefix and all bounds. Collection sample names are cached after first use. Contig-name/detail batches and segment packs will use bounded caches rather than whole-archive prefetching.
+The footer is parsed into an immutable index. Canonical reference and delta streams are sorted by numeric group ID and stream kind. Other streams are looked up by name. Both store ranges into one shared part table, keeping memory proportional to the number of streams and parts even when group IDs are sparse. Parts are fetched with `io.ReaderAt`, validating the metadata prefix and all bounds. Collection sample names are cached after first use. Contig-name/detail batches and segment packs will use bounded caches rather than whole-archive prefetching.
 
 `OpenURL` supplies a range-backed `io.ReaderAt`. It additionally implements an
 internal prefetch capability used only by remote archives: sequence descriptors

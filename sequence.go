@@ -90,7 +90,7 @@ func (a *Archive) ReadPack(group uint32, pack int, storage *PackBuffer) ([][]byt
 		return nil, err
 	}
 	decoder := segmentDecoder{archive: a}
-	raw, err := decoder.readPackedStream(segmentStreamName(group, 'd'), pack, storage.data[:0])
+	raw, err := decoder.readDeltaPack(group, pack, storage.data[:0])
 	if err != nil {
 		return nil, err
 	}
@@ -344,8 +344,8 @@ func (a *Archive) prefetchDescriptorsLocked(descriptors []SegmentDescriptor) err
 
 func (a *Archive) prefetchDescriptorsWithLocked(prefetcher rangePrefetcher, descriptors []SegmentDescriptor) error {
 	ranges := make(map[readRange]struct{}, len(descriptors)*2)
-	addPart := func(stream string, partID int) error {
-		part, err := a.index.part(stream, partID)
+	addPart := func(group uint32, kind byte, partID int) error {
+		part, err := a.index.groupPart(group, kind, partID)
 		if err != nil {
 			return err
 		}
@@ -365,17 +365,17 @@ func (a *Archive) prefetchDescriptorsWithLocked(prefetcher rangePrefetcher, desc
 	for _, descriptor := range descriptors {
 		if descriptor.Group < rawSegmentGroups {
 			partID := int(descriptor.InGroup / a.batchSize)
-			if err := addPart(segmentStreamName(descriptor.Group, 'd'), partID); err != nil {
+			if err := addPart(descriptor.Group, 'd', partID); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := addPart(segmentStreamName(descriptor.Group, 'r'), 0); err != nil {
+		if err := addPart(descriptor.Group, 'r', 0); err != nil {
 			return err
 		}
 		if descriptor.InGroup != 0 {
 			partID := int((descriptor.InGroup - 1) / a.batchSize)
-			if err := addPart(segmentStreamName(descriptor.Group, 'd'), partID); err != nil {
+			if err := addPart(descriptor.Group, 'd', partID); err != nil {
 				return err
 			}
 		}
@@ -495,7 +495,7 @@ func (d *segmentDecoder) loadPack(groupID uint32, partID int) ([][]byte, error) 
 	if parts, ok := d.archive.packCache.get(key); ok {
 		return parts, nil
 	}
-	raw, err := d.readPackedStream(segmentStreamName(groupID, 'd'), partID, nil)
+	raw, err := d.readDeltaPack(groupID, partID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -522,7 +522,7 @@ func (a *Archive) readReference(groupID uint32) (_ []byte, retErr error) {
 			a.closeReferenceDecoder()
 		}
 	}()
-	part, err := a.index.part(segmentStreamName(groupID, 'r'), 0)
+	part, err := a.index.groupPart(groupID, 'r', 0)
 	if err != nil {
 		return nil, err
 	}
@@ -591,8 +591,8 @@ func (a *Archive) closeReferenceDecoder() {
 	}
 }
 
-func (d *segmentDecoder) readPackedStream(name string, partID int, dst []byte) ([]byte, error) {
-	part, err := d.archive.index.part(name, partID)
+func (d *segmentDecoder) readDeltaPack(group uint32, partID int, dst []byte) ([]byte, error) {
+	part, err := d.archive.index.groupPart(group, 'd', partID)
 	if err != nil {
 		return nil, err
 	}

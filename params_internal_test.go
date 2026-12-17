@@ -18,7 +18,7 @@ func TestParams_GivenTruncatedParameterPart_WhenRequested_ThenReportsCorruption(
 		{"bad metadata", []byte{9}, 16, 17},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			a := &Archive{r: bytes.NewReader(tt.wire), index: archiveIndex{dataEnd: tt.end, streams: map[string]archiveStream{"params": {parts: []archivePart{{size: tt.size}}}}}}
+			a := &Archive{r: bytes.NewReader(tt.wire), index: indexWithParts(t, tt.end, map[string][]archivePart{"params": {{size: tt.size}}})}
 			if _, err := a.Params(); !errors.Is(err, ErrCorruptArchive) {
 				t.Fatalf("Params() error = %v", err)
 			}

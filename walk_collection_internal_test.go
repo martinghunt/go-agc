@@ -45,19 +45,20 @@ func TestWalkCollection_GivenTruncatedDetailsAndSequenceStreams_WhenWalking_Then
 	if err := a.WalkCollection(func(CollectionContig) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	for name, stream := range a.index.streams {
-		if !strings.HasPrefix(name, "x") {
-			continue
-		}
-		for _, p := range stream.parts {
+	for _, stream := range a.index.groups {
+		parts := stream.parts
+		for _, p := range a.index.parts[parts.start : parts.start+parts.n] {
 			for _, read := range r.reads {
 				if read[0] < int64(p.offset+p.size+1) && read[1] > int64(p.offset) {
-					t.Fatalf("read sequence stream %s", name)
+					t.Fatalf("read sequence stream %s", segmentStreamName(stream.group, stream.kind))
 				}
 			}
 		}
 	}
-	p := a.index.streams["collection-details"].parts[0]
+	p, err := a.index.part("collection-details", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r.failStart, r.failEnd, r.fail = int64(p.offset), int64(p.offset+p.size+1), true
 	if err := a.WalkCollection(func(CollectionContig) error { t.Fatal("unexpected callback"); return nil }); !errors.Is(err, ErrCorruptArchive) {
 		t.Fatalf("truncated details: %v", err)
@@ -91,7 +92,7 @@ func TestLoadContigDetails_GivenMalformedDescriptorBlocks_WhenDecoded_ThenReport
 			}
 			stream := append(header, body...)
 			wire := append([]byte{0}, stream...)
-			a := &Archive{r: bytes.NewReader(wire), index: archiveIndex{dataEnd: uint64(len(wire)), streams: map[string]archiveStream{"collection-details": {parts: []archivePart{{size: uint64(len(stream))}}}}}, contigBatchID: 0, detailsBatchID: -1, contigBatch: [][]string{{"chr"}}}
+			a := &Archive{r: bytes.NewReader(wire), index: indexWithParts(t, uint64(len(wire)), map[string][]archivePart{"collection-details": {{size: uint64(len(stream))}}}), contigBatchID: 0, detailsBatchID: -1, contigBatch: [][]string{{"chr"}}}
 			if err := a.loadContigDetails(0); !errors.Is(err, ErrCorruptArchive) {
 				t.Fatalf("error %v", err)
 			}
@@ -113,7 +114,10 @@ func TestWalkCollection_GivenMalformedLaterDetailsFrame_WhenWalking_ThenReportsC
 		t.Fatal(err)
 	}
 	defer a.Close()
-	part := a.index.streams["collection-details"].parts[0]
+	part, err := a.index.part("collection-details", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	offset := int(part.offset)
 	metadataLen := int(data[offset])
 	start := offset + 1 + metadataLen

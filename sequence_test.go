@@ -291,14 +291,14 @@ func FuzzTuplesToBytes(f *testing.F) {
 type segmentArchiveBuilder struct {
 	t         testing.TB
 	data      []byte
-	streams   map[string]archiveStream
+	streams   map[string][]archivePart
 	batchSize uint32
 	minMatch  uint32
 }
 
 func newSegmentArchiveBuilder(t testing.TB, batchSize, minMatch uint32) *segmentArchiveBuilder {
 	t.Helper()
-	return &segmentArchiveBuilder{t: t, streams: make(map[string]archiveStream), batchSize: batchSize, minMatch: minMatch}
+	return &segmentArchiveBuilder{t: t, streams: make(map[string][]archivePart), batchSize: batchSize, minMatch: minMatch}
 }
 
 func (b *segmentArchiveBuilder) addPlain(name string, data []byte) {
@@ -326,14 +326,12 @@ func (b *segmentArchiveBuilder) addPart(name string, data []byte, metadata uint6
 	offset := uint64(len(b.data))
 	b.data = appendTestArchiveUint(b.data, metadata)
 	b.data = append(b.data, data...)
-	stream := b.streams[name]
-	stream.parts = append(stream.parts, archivePart{offset: offset, size: uint64(len(data))})
-	b.streams[name] = stream
+	b.streams[name] = append(b.streams[name], archivePart{offset: offset, size: uint64(len(data))})
 }
 
 func (b *segmentArchiveBuilder) archive() *Archive {
 	return &Archive{
-		r: bytes.NewReader(b.data), index: archiveIndex{streams: b.streams, dataEnd: uint64(len(b.data))},
+		r: bytes.NewReader(b.data), index: indexWithParts(b.t, uint64(len(b.data)), b.streams),
 		batchSize: b.batchSize, minMatchLen: b.minMatch,
 		referenceCache: newBoundedCache[uint32, []byte](maxSegmentCacheBytes),
 		packCache:      newBoundedCache[segmentPackKey, [][]byte](maxSegmentCacheBytes),

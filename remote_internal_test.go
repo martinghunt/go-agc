@@ -62,14 +62,11 @@ func TestPrefetchDescriptors_GivenRepeatedReferencesAndPackedSequences_ThenSelec
 	a := &Archive{
 		r:         reader,
 		batchSize: 2,
-		index: archiveIndex{
-			dataEnd: 1000,
-			streams: map[string]archiveStream{
-				"xGr": {parts: []archivePart{{offset: 100, size: 10}}},
-				"xGd": {parts: []archivePart{{offset: 200, size: 20}, {offset: 300, size: 30}}},
-				"x0d": {parts: []archivePart{{offset: 400, size: 40}, {offset: 500, size: 50}}},
-			},
-		},
+		index: indexWithParts(t, 1000, map[string][]archivePart{
+			"xGr": {{offset: 100, size: 10}},
+			"xGd": {{offset: 200, size: 20}, {offset: 300, size: 30}},
+			"x0d": {{offset: 400, size: 40}, {offset: 500, size: 50}},
+		}),
 	}
 	descriptors := []SegmentDescriptor{
 		{Group: 16, InGroup: 3},

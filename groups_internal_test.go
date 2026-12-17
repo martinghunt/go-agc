@@ -10,9 +10,9 @@ func FuzzCanonicalGroupStream(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		id, ok := parseCanonicalGroupStream(s)
+		id, kind, ok := canonicalGroupStream(s)
 		if ok {
-			if s != segmentStreamName(id, s[len(s)-1]) {
+			if s != segmentStreamName(id, kind) {
 				t.Fatalf("accepted noncanonical %q for %d", s, id)
 			}
 		}
