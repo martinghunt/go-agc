@@ -238,3 +238,14 @@ func parseVersionField(values map[string]string, key string) (uint32, error) {
 	}
 	return uint32(n), nil
 }
+
+// IndexMemoryBytes estimates the bytes retained by the immutable archive
+// index. It includes allocated table capacity and an estimate of named
+// stream map overhead. Decoders and lazy collection caches are excluded.
+func (a *Archive) IndexMemoryBytes() int64 {
+	n := int64(cap(a.index.parts))*16 + int64(cap(a.index.groups))*16
+	for name := range a.index.named {
+		n += int64(len(name)) + 48
+	}
+	return n
+}
