@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Open archives whose footer lists more than 2^20 streams or parts, such as AGC archives of diverse genome collections with over 524,288 segment groups. Footer counts are now bounded by the footer's size rather than by fixed caps.
+
 ## [0.4.0] - 2026-10-01
 
 ### Added

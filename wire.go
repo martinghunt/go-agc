@@ -15,9 +15,12 @@ import (
 )
 
 const (
-	maxFooterSize   = 256 << 20
-	maxIndexStreams = 1 << 20
-	maxIndexParts   = 1 << 20
+	maxFooterSize = 256 << 20
+	// maxIndexPrealloc bounds the streams and parts reserved before the
+	// footer is read. Larger footers grow as their records are read, so
+	// memory follows the footer's actual contents, which maxFooterSize and
+	// each record's minimum size bound.
+	maxIndexPrealloc = 1 << 20
 )
 
 type archivePart struct {
@@ -66,7 +69,7 @@ func readArchiveIndex(r io.ReaderAt, size int64) (archiveIndex, error) {
 	}
 	c := byteCursor{data: footer}
 	streamCount, err := c.archiveUint()
-	if err != nil || streamCount > maxIndexStreams || streamCount > uint64(c.remaining()/4) {
+	if err != nil || streamCount > uint64(c.remaining()/4) {
 		return archiveIndex{}, fmt.Errorf("%w: invalid stream count", ErrCorruptArchive)
 	}
 	// Nearly every stream is a segment group's, so sizing for streamCount
@@ -75,8 +78,8 @@ func readArchiveIndex(r io.ReaderAt, size int64) (archiveIndex, error) {
 	index := archiveIndex{
 		named:   make(map[string]partRange),
 		dataEnd: footerStart,
-		groups:  make([]groupStream, 0, streamCount),
-		parts:   make([]archivePart, 0, min(maxIndexParts, streamCount+streamCount/2)),
+		groups:  make([]groupStream, 0, min(maxIndexPrealloc, streamCount)),
+		parts:   make([]archivePart, 0, min(maxIndexPrealloc, streamCount+streamCount/2)),
 	}
 	for i := uint64(0); i < streamCount; i++ {
 		nameBytes, err := c.cstringBytes()
@@ -84,7 +87,8 @@ func readArchiveIndex(r io.ReaderAt, size int64) (archiveIndex, error) {
 			return archiveIndex{}, fmt.Errorf("%w: invalid stream %d name", ErrCorruptArchive, i)
 		}
 		partCount, err := c.archiveUint()
-		if err != nil || partCount > uint64(c.remaining()/2) || partCount > maxIndexParts-uint64(len(index.parts)) {
+		// Part ranges index parts with uint32.
+		if err != nil || partCount > uint64(c.remaining()/2) || partCount > math.MaxUint32-uint64(len(index.parts)) {
 			return archiveIndex{}, fmt.Errorf("%w: invalid part count for stream %q", ErrCorruptArchive, nameBytes)
 		}
 		if _, err := c.archiveUint(); err != nil { // aggregate raw size, unused by the reader

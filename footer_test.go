@@ -127,3 +127,42 @@ func indexWithParts(t testing.TB, dataEnd uint64, streams map[string][]archivePa
 	}
 	return index
 }
+
+// A diverse collection has many segment groups, each with a reference and a
+// delta stream: a GTDB archive of 496 genomes has 621,321 groups, so over
+// 2^20 streams. The footer's own size bounds how many streams and parts it
+// can hold; a fixed cap below that rejected valid archives.
+func TestReadArchiveIndex_GivenOver2To20GroupStreams_WhenOpened_ThenKeepsThemAll(t *testing.T) {
+	const groups = 1<<19 + 1 // two streams each: 2^20 + 2 streams
+	streams := make([]footerStream, 0, 2*groups)
+	for g := range uint32(groups) {
+		streams = append(streams,
+			footerStream{segmentStreamName(RawGroups+g, 'r'), []archivePart{{size: 1}}},
+			footerStream{segmentStreamName(RawGroups+g, 'd'), []archivePart{{size: 1}}})
+	}
+	data := appendTestFooter([]byte{0, 0}, streams)
+	index, err := readArchiveIndex(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("readArchiveIndex() error = %v, want %d streams read", err, len(streams))
+	}
+	last := segmentStreamName(RawGroups+groups-1, 'd')
+	if part, err := index.part(last, 0); err != nil || part != (archivePart{size: 1}) {
+		t.Fatalf("part(%q, 0) = %+v, %v; want the last stream's part", last, part, err)
+	}
+}
+
+// Without a fixed cap, a footer that claims more streams than its bytes can
+// hold must still be rejected, before anything is allocated for the claim.
+func TestReadArchiveIndex_GivenStreamCountBeyondFooterSize_WhenOpened_ThenCorruptWithoutAllocatingIt(t *testing.T) {
+	claim := appendTestArchiveUint(nil, 1<<40)
+	data := binary.LittleEndian.AppendUint64(append(claim, 'x', 'G', 'd', 0), uint64(len(claim)+4))
+	reader := bytes.NewReader(data)
+	var err error
+	allocs := testing.AllocsPerRun(5, func() { _, err = readArchiveIndex(reader, int64(len(data))) })
+	if !errors.Is(err, ErrCorruptArchive) || !strings.Contains(err.Error(), "invalid stream count") {
+		t.Fatalf("readArchiveIndex() error = %v, want invalid stream count", err)
+	}
+	if allocs > 8 {
+		t.Fatalf("allocations = %.0f, want a few for the footer alone", allocs)
+	}
+}
